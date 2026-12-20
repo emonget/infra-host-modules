@@ -103,6 +103,29 @@ cd modules/rock-arch-build
 
 ---
 
+## Post-Boot Wi-Fi Setup
+
+The built image enables `iwd`, `systemd-networkd` (with `/etc/systemd/network/25-wireless.network`), and DNS resolution out of the box, but does **not** bake Wi-Fi credentials into the image.
+
+On first boot, connect once with `iwctl` (credentials are saved under `/var/lib/iwd/` and reconnect automatically on subsequent boots):
+
+```bash
+iwctl station wlan0 scan
+iwctl station wlan0 get-networks
+iwctl station wlan0 connect "<YOUR_SSID>"
+```
+
+Verify connectivity:
+
+```bash
+ip -br addr show wlan0
+ping -c 2 archlinux.org
+```
+
+*(Troubleshooting — Intel AX210 on older kernels/firmware: if `wlan0` does not appear and `dmesg | grep -i iwlwifi` shows a `.pnvm` firmware error, rename `/lib/firmware/iwlwifi-ty-a0-gf-a0.pnvm*` to `.bak` and reload `iwlwifi`.)*
+
+---
+
 ## Possible Future Evolutions
 
 ### Local `custom/` Overlay for One-Off / Un-Templated Changes
