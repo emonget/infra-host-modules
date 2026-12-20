@@ -1,0 +1,9 @@
+# Local state & build artifacts
+.local/
+*.img
+*.img.part
+
+# Terraform state & provider caches
+**/.terraform/
+*.tfstate
+*.tfstate.*
