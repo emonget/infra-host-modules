@@ -103,7 +103,44 @@ cd modules/rock-arch-build
 
 ---
 
-## Post-Boot Wi-Fi Setup
+## Post-build steps
+
+### Data partition `p4` → `/data`
+
+#### Create data partition (skip if altready created)
+
+```bash
+sudo parted -s /dev/nvme0n1 mkpart primary ext4 128GiB 100%
+sudo partprobe /dev/nvme0n1
+sudo mkfs.ext4 -L data /dev/nvme0n1p4
+```
+
+#### Mount data partition
+
+*(Also run this after `write-device --keep-partitions` OS updates—skip the `chown` line when `p4` already contains data.)*
+
+```bash
+MNT=$(mktemp -d)
+sudo mount /dev/nvme0n1p3 "$MNT"
+sudo mkdir -p "$MNT/data"
+
+# First time only (so UID 1000 owns /data):
+sudo mount /dev/nvme0n1p4 "$MNT/data"
+# Skip if not empty
+sudo chown 1000:1000 "$MNT/data"
+
+UUID=$(sudo blkid -s UUID -o value /dev/nvme0n1p4)
+echo "UUID=${UUID} /data ext4 defaults,noatime 0 2" | sudo tee -a "$MNT/etc/fstab"
+
+cat "$MNT/etc/fstab"
+sudo umount -R "$MNT" && rmdir "$MNT"
+```
+
+---
+
+## Post-Boot steps
+
+### Wi-Fi setup
 
 The built image enables `iwd`, `systemd-networkd` (with `/etc/systemd/network/25-wireless.network`), and DNS resolution out of the box, but does **not** bake Wi-Fi credentials into the image.
 
