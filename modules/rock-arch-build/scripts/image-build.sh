@@ -32,7 +32,9 @@ Commands:
   configure [opts]       Create or review module varcache (runs core/module-configure.sh in module dir)
   review                 Show resolved varcache settings, config preview, and check host tools
   build [--yes]          Build the Rock 5B Arch Linux ARM image into build/out/
-  write-device [dev]     Write built image from build/out/ to a block device
+  write-device [--keep-partitions] [dev]
+                         Write built image from build/out/ to a block device
+                         (--keep-partitions overwrites only p1/p2/p3, keeping GPT & p4+ intact)
   spi-flash              Flash the EDK2 UEFI bootloader (cached in build/cache/) to SPI flash
   -h, --help             Show this help message
 
@@ -532,22 +534,140 @@ cmd_build() {
 cmd_write_device() {
     load_build_vars
     require_files "$IMAGE_PATH"
-    require_commands sudo lsblk dd sgdisk parted e2fsck resize2fs
 
-    local target_dev="${1:-}"
+    local keep_partitions=0
+    local target_dev=""
+    while (( $# > 0 )); do
+        case "$1" in
+            --keep-partitions) keep_partitions=1 ;;
+            -*)
+                log_error "Unknown option for write-device: $1"
+                return 1
+                ;;
+            *)
+                if [[ -n "$target_dev" ]]; then
+                    log_error "Unexpected argument: $1"
+                    return 1
+                fi
+                target_dev="$1"
+                ;;
+        esac
+        shift
+    done
+
+    if (( keep_partitions == 1 )); then
+        require_commands sudo lsblk dd losetup blockdev blkid findmnt e2fsck resize2fs
+    else
+        require_commands sudo lsblk dd sgdisk parted findmnt e2fsck resize2fs
+    fi
+
     log_section "Write Image to Block Device"
     lsblk -d -o NAME,SIZE,TYPE,MOUNTPOINT,MODEL | grep -E 'disk|NAME' >&2
-    target_dev="$(prompt_var "Target device (e.g. /dev/sdX or /dev/mmcblkX)" "$target_dev")"
+    target_dev="$(prompt_var "Target device (e.g. /dev/sdX or /dev/nvme0n1)" "$target_dev")"
 
     device_check "$target_dev"
     device_info "$target_dev"
 
+    if (( keep_partitions == 1 )); then
+        local tp1 tp2 tp3
+        tp1="$(partition_path "$target_dev" 1)"
+        tp2="$(partition_path "$target_dev" 2)"
+        tp3="$(partition_path "$target_dev" 3)"
+
+        local p
+        for p in "$tp1" "$tp2" "$tp3"; do
+            if [[ ! -b "$p" ]]; then
+                log_error "Expected existing partition not found: ${p}"
+                log_info "Run write-device without --keep-partitions on an unpartitioned disk."
+                return 1
+            fi
+        done
+
+        # Verify target disk matches expected Rock 5B layout (p2=vfat /boot, p3=ext4 /)
+        local tp2_type tp3_type
+        tp2_type="$(sudo blkid -s TYPE -o value "$tp2" 2>/dev/null || true)"
+        tp3_type="$(sudo blkid -s TYPE -o value "$tp3" 2>/dev/null || true)"
+        if [[ "$tp2_type" != "vfat" || "$tp3_type" != "ext4" ]]; then
+            log_error "Unexpected target layout on ${target_dev}: ${tp2}='${tp2_type:-unknown}' (expected vfat), ${tp3}='${tp3_type:-unknown}' (expected ext4). Aborting."
+            return 1
+        fi
+
+        trap cleanup EXIT INT TERM
+        TARGET_DEVICE="$(sudo losetup --show -fP "$IMAGE_PATH")"
+        if [[ -z "$TARGET_DEVICE" ]]; then
+            log_error "Failed to attach loop device for ${IMAGE_PATH}."
+            return 1
+        fi
+        command -v udevadm >/dev/null 2>&1 && sudo udevadm settle || sleep 1
+
+        # Verify each target partition is at least as large as the source partition in the image
+        local n src_p dst_p src_sz dst_sz
+        for n in 1 2 3; do
+            src_p="$(partition_path "$TARGET_DEVICE" "$n")"
+            dst_p="$(partition_path "$target_dev" "$n")"
+            if [[ ! -b "$src_p" ]]; then
+                log_error "Source partition missing in image: ${src_p}"
+                return 1
+            fi
+            src_sz="$(sudo blockdev --getsize64 "$src_p")"
+            dst_sz="$(sudo blockdev --getsize64 "$dst_p")"
+            if (( dst_sz < src_sz )); then
+                log_error "Target ${dst_p} (${dst_sz} B) is smaller than image partition ${n} (${src_sz} B). Aborting."
+                return 1
+            fi
+            log_info "Partition ${n} size check OK: image=${src_sz} B <= target ${dst_p}=${dst_sz} B"
+        done
+
+        prompt_confirm "Overwrite ONLY partitions ${tp1}, ${tp2}, ${tp3} (keeping GPT table and p4+ intact)?" "n" || return 1
+
+        # Unmount only OS partitions p1/p2/p3 (leave p4+ untouched) and abort if any remain mounted
+        local mnt_target
+        for p in "$tp1" "$tp2" "$tp3"; do
+            sudo umount "$p" 2>/dev/null || true
+            mnt_target="$(findmnt -rn -o TARGET -S "$p" 2>/dev/null || true)"
+            if [[ -n "$mnt_target" ]]; then
+                log_error "Partition ${p} is still mounted at '${mnt_target}'. Cannot overwrite a live/busy partition. Aborting."
+                return 1
+            fi
+        done
+
+        log_info "Writing UEFI bootloader (${tp1})..."
+        sudo dd if="$(partition_path "$TARGET_DEVICE" 1)" of="$tp1" bs=1M conv=fsync
+        log_info "Writing /boot ESP (${tp2})..."
+        sudo dd if="$(partition_path "$TARGET_DEVICE" 2)" of="$tp2" bs=1M conv=fsync
+        log_info "Writing rootfs (${tp3})..."
+        sudo dd if="$(partition_path "$TARGET_DEVICE" 3)" of="$tp3" bs=4M status=progress conv=fsync
+        sync
+
+        # Detach loop device cleanly before fsck/resize
+        cleanup
+
+        # Expand ext4 filesystem to fill existing p3 partition
+        local fsck_rc=0
+        sudo e2fsck -f -y "$tp3" || fsck_rc=$?
+        if (( fsck_rc > 1 )); then
+            log_error "e2fsck failed on ${tp3} (exit code ${fsck_rc})."
+            return "$fsck_rc"
+        fi
+        sudo resize2fs "$tp3"
+
+        log_ok "OS partitions updated on ${target_dev} (GPT table and p4+ preserved)."
+        log_info "Reminder: re-add any extra mounts (e.g. /data on p4) to /etc/fstab on ${tp3} if needed."
+        return 0
+    fi
+
     prompt_confirm "Write ${IMAGE_PATH} to ${target_dev}? THIS WILL DESTROY ALL DATA." "n" || return 1
 
-    # Unmount any mounted partitions on the target device
-    local part
+    # Unmount any mounted partitions on the target device and abort if any remain busy
+    local part mnt_target
     for part in "${target_dev}"?*; do
-        [[ -b "$part" ]] && sudo umount "$part" 2>/dev/null || true
+        [[ -b "$part" ]] || continue
+        sudo umount "$part" 2>/dev/null || true
+        mnt_target="$(findmnt -rn -o TARGET -S "$part" 2>/dev/null || true)"
+        if [[ -n "$mnt_target" ]]; then
+            log_error "Partition ${part} is still mounted at '${mnt_target}'. Cannot overwrite a live/busy disk. Aborting."
+            return 1
+        fi
     done
 
     sudo dd if="$IMAGE_PATH" of="$target_dev" bs=4M status=progress conv=fsync

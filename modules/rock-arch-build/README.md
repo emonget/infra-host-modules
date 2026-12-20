@@ -94,6 +94,8 @@ cd modules/rock-arch-build
 
 # 4. Write the built image to SD / eMMC / NVMe
 ./scripts/image-build.sh write-device /dev/sdX
+# Or update ONLY OS partitions (p1/p2/p3) on an already-partitioned disk, preserving GPT & p4+:
+./scripts/image-build.sh write-device --keep-partitions /dev/nvme0n1
 
 # Optional: flash EDK2 UEFI bootloader directly to SPI flash (on the Rock 5B)
 ./scripts/image-build.sh spi-flash
