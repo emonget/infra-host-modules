@@ -19,6 +19,7 @@ Configure the current module's varcache from its defaults.env and templates/*.tm
 
 Options:
   --global           Configure host-wide shared variables in varcache/global.env
+  --diff             Read-only: show customized, new, and orphaned variables vs defaults
   --keep-cached      Reuse cached varcache values without prompting (only prompt for new vars)
   --use-defaults     Non-interactive: accept cached values or defaults without prompting
   -h, --help         Show this help message
@@ -67,6 +68,27 @@ configure_global_only() {
     done < <(list_env_keys "$global_varcache")
 
     declare -A GLOBAL_OUT=()
+    if (( SHOW_DIFF == 1 )); then
+        local customized=0 missing=0 orphaned=0 unchanged=0
+        for var in "${ordered[@]}"; do
+            if [[ ! -v "GLOBAL_DEFAULTS[$var]" && -v "GLOBAL_CACHED[$var]" ]]; then
+                printf '  - %s = %s (not in global.defaults.env)\n' "$var" "$(shell_single_quote "${GLOBAL_CACHED[$var]}")"
+                (( ++orphaned ))
+            elif [[ ! -v "GLOBAL_CACHED[$var]" ]]; then
+                printf '  + %s = %s (new, not yet cached)\n' "$var" "$(shell_single_quote "${GLOBAL_DEFAULTS[$var]}")"
+                (( ++missing ))
+            elif [[ "${GLOBAL_CACHED[$var]}" != "${GLOBAL_DEFAULTS[$var]}" ]]; then
+                printf '  ~ %s\n      default: %s\n      cached : %s\n' \
+                    "$var" "$(shell_single_quote "${GLOBAL_DEFAULTS[$var]}")" "$(shell_single_quote "${GLOBAL_CACHED[$var]}")"
+                (( ++customized ))
+            else
+                (( ++unchanged ))
+            fi
+        done
+        log_info "Summary: ${customized} customized, ${missing} new, ${orphaned} extra, ${unchanged} matching defaults."
+        return 0
+    fi
+
     if (( USE_DEFAULTS == 0 )); then
         log_info "Press Enter to accept the shown value, type a new value to override, or '-' to clear."
     fi
@@ -116,12 +138,14 @@ configure_global_only() {
 
 # --- Argument Parsing ---
 GLOBAL_ONLY=0
+SHOW_DIFF=0
 KEEP_CACHED=0
 USE_DEFAULTS=0
 
 while (( $# > 0 )); do
     case "$1" in
         --global)       GLOBAL_ONLY=1 ;;
+        --diff)         SHOW_DIFF=1 ;;
         --keep-cached)  KEEP_CACHED=1 ;;
         --use-defaults) USE_DEFAULTS=1 ;;
         -h|--help)      usage; exit 0 ;;
@@ -185,16 +209,79 @@ while IFS= read -r k; do
     ORDERED_VARS+=("$k")
 done < <(discover_template_vars "$TEMPLATES_DIR")
 
-# 3. Warn about orphaned keys in module varcache
+# 3. Collect orphaned keys in module varcache
+orphans=()
 if [[ -f "$MODULE_VARCACHE" ]]; then
-    orphans=()
     while IFS= read -r k; do
         [[ -n "$k" ]] || continue
         [[ -z "${SEEN_VARS[$k]:-}" ]] && orphans+=("$k")
     done < <(list_env_keys "$MODULE_VARCACHE")
-    if (( ${#orphans[@]} > 0 )); then
-        log_warn "Orphaned variable(s) in ${MODULE_VARCACHE} (will be pruned): ${orphans[*]}"
+fi
+
+# Read-only --diff mode
+if (( SHOW_DIFF == 1 )); then
+    log_section "Varcache diff for '${MODULE_NAME}'"
+    if [[ ! -f "$MODULE_VARCACHE" ]]; then
+        log_warn "Module varcache does not exist yet: ${MODULE_VARCACHE}"
     fi
+
+    customized=0
+    missing=0
+    unchanged=0
+
+    for var in "${ORDERED_VARS[@]}"; do
+        is_host_var=0
+        if [[ -z "${MODULE_DEFAULTS[$var]+x}" ]] && { [[ -v "GLOBAL_DEFAULTS[$var]" ]] || [[ -v "GLOBAL_CACHED[$var]" ]]; }; then
+            is_host_var=1
+        fi
+
+        if (( is_host_var == 1 )); then
+            if [[ -v "MODULE_CACHED[$var]" ]]; then
+                printf '  ~ %s (module override of host-wide var)\n      host    : %s\n      override: %s\n' \
+                    "$var" \
+                    "$(shell_single_quote "${GLOBAL_CACHED[$var]:-${GLOBAL_DEFAULTS[$var]:-}}")" \
+                    "$(shell_single_quote "${MODULE_CACHED[$var]}")"
+                (( ++customized ))
+            elif [[ ! -v "GLOBAL_CACHED[$var]" ]]; then
+                printf '  + %s = %s (host-wide, not yet cached)\n' \
+                    "$var" "$(shell_single_quote "${GLOBAL_DEFAULTS[$var]:-}")"
+                (( ++missing ))
+            elif [[ -v "GLOBAL_DEFAULTS[$var]" && "${GLOBAL_CACHED[$var]}" != "${GLOBAL_DEFAULTS[$var]}" ]]; then
+                printf '  ~ %s (inherited from host-wide varcache)\n      default : %s\n      host    : %s\n' \
+                    "$var" \
+                    "$(shell_single_quote "${GLOBAL_DEFAULTS[$var]}")" \
+                    "$(shell_single_quote "${GLOBAL_CACHED[$var]}")"
+                (( ++customized ))
+            else
+                (( ++unchanged ))
+            fi
+        else
+            if [[ ! -v "MODULE_CACHED[$var]" ]]; then
+                printf '  + %s = %s (new, not yet cached)\n' \
+                    "$var" "$(shell_single_quote "${MODULE_DEFAULTS[$var]:-}")"
+                (( ++missing ))
+            elif [[ ! -v "MODULE_DEFAULTS[$var]" || "${MODULE_CACHED[$var]}" != "${MODULE_DEFAULTS[$var]}" ]]; then
+                printf '  ~ %s\n      default : %s\n      cached  : %s\n' \
+                    "$var" \
+                    "$(shell_single_quote "${MODULE_DEFAULTS[$var]:-}")" \
+                    "$(shell_single_quote "${MODULE_CACHED[$var]}")"
+                (( ++customized ))
+            else
+                (( ++unchanged ))
+            fi
+        fi
+    done
+
+    for k in "${orphans[@]}"; do
+        printf '  - %s = %s (orphaned in varcache)\n' "$k" "$(shell_single_quote "${MODULE_CACHED[$k]}")"
+    done
+
+    log_info "Summary: ${customized} customized, ${missing} new, ${#orphans[@]} orphaned, ${unchanged} matching defaults."
+    exit 0
+fi
+
+if (( ${#orphans[@]} > 0 )); then
+    log_warn "Orphaned variable(s) in ${MODULE_VARCACHE} (will be pruned): ${orphans[*]}"
 fi
 
 # 4. Resolve variables (precedence: global.defaults -> module defaults -> varcache/global.env -> varcache/<module>.env)

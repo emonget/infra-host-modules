@@ -122,6 +122,38 @@ print_build_summary() {
 EOF
 }
 
+check_disk_space() {
+    local check_path="$BUILD_DIR"
+    while [[ ! -e "$check_path" && "$check_path" != "/" ]]; do
+        check_path="$(dirname "$check_path")"
+    done
+
+    local fs_dev fs_mount total_h avail_h use_pct
+    read -r fs_dev fs_mount total_h avail_h use_pct < <(
+        df -h --output=source,target,size,avail,pcent "$check_path" | tail -n 1
+    )
+
+    local avail_bytes img_bytes needed_bytes needed_h
+    avail_bytes="$(df -B1 --output=avail "$check_path" | tail -n 1 | tr -d '[:space:]')"
+    img_bytes="$(numfmt --from=iec "$INFRA_ROCK5B_ARCH_IMAGE_SIZE" 2>/dev/null || echo 0)"
+    needed_bytes=$(( img_bytes + 1073741824 ))
+    needed_h="$(numfmt --to=iec-i --suffix=B "$needed_bytes" 2>/dev/null || echo "${INFRA_ROCK5B_ARCH_IMAGE_SIZE} + 1GiB")"
+
+    log_section "Disk Space Check"
+    cat >&2 <<EOF
+  Target build dir  : ${BUILD_DIR}
+  Filesystem        : ${fs_dev} mounted on ${fs_mount}
+  Available / Total : ${avail_h} free / ${total_h} total (${use_pct} used)
+  Estimated needed  : ~${needed_h} (image ${INFRA_ROCK5B_ARCH_IMAGE_SIZE} + ~1GiB cache headroom)
+EOF
+
+    if [[ "$avail_bytes" =~ ^[0-9]+$ ]] && (( img_bytes > 0 && avail_bytes < needed_bytes )); then
+        log_warn "Low disk space on ${fs_mount}: ${avail_h} available, estimated ~${needed_h} needed."
+        return 1
+    fi
+    return 0
+}
+
 check_build_prereqs() {
     require_files \
         "${TEMPLATES_DIR}/arch.conf.tmpl" \
@@ -451,6 +483,8 @@ cmd_review() {
     log_section "Preview: 25-wireless.network"
     cat "${preview_dir}/25-wireless.network" >&2
 
+    check_disk_space || true
+
     log_section "Prerequisites Check"
     if check_build_prereqs; then
         log_ok "All required templates and host commands are present."
@@ -465,7 +499,12 @@ cmd_build() {
     check_build_prereqs
     print_build_summary
 
-    if ! prompt_confirm "Proceed with building image using these settings?" "y"; then
+    local confirm_default="y"
+    if ! check_disk_space; then
+        confirm_default="n"
+    fi
+
+    if ! prompt_confirm "Continue with building image?" "$confirm_default"; then
         log_info "Build cancelled. To adjust settings, run: $(basename "$0") configure"
         return 0
     fi
@@ -514,8 +553,9 @@ cmd_write_device() {
     sudo dd if="$IMAGE_PATH" of="$target_dev" bs=4M status=progress conv=fsync
     sync
 
-    # Relocate backup GPT header to end of physical disk
+    # Relocate backup GPT header to end of physical disk and inform kernel
     sudo sgdisk -e "$target_dev"
+    sudo partprobe "$target_dev" 2>/dev/null || true
 
     if prompt_confirm "Expand root partition (partition 3) to fill ${target_dev}?" "y"; then
         sudo parted -s "$target_dev" resizepart 3 100%
@@ -524,7 +564,13 @@ cmd_write_device() {
 
         local root_part
         root_part="$(partition_path "$target_dev" 3)"
-        sudo e2fsck -f -y "$root_part"
+        # e2fsck returns 0 (clean) or 1 (errors fixed); both are safe to proceed
+        local fsck_rc=0
+        sudo e2fsck -f -y "$root_part" || fsck_rc=$?
+        if (( fsck_rc > 1 )); then
+            log_error "e2fsck failed on ${root_part} (exit code ${fsck_rc})."
+            return "$fsck_rc"
+        fi
         sudo resize2fs "$root_part"
     fi
 
