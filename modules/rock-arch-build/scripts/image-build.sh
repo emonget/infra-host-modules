@@ -557,8 +557,11 @@ cmd_write_device() {
     sudo sgdisk -e "$target_dev"
     sudo partprobe "$target_dev" 2>/dev/null || true
 
-    if prompt_confirm "Expand root partition (partition 3) to fill ${target_dev}?" "y"; then
-        sudo parted -s "$target_dev" resizepart 3 100%
+    if prompt_confirm "Resize root partition (partition 3) on ${target_dev}?" "y"; then
+        sudo parted -s "$target_dev" print >&2 || true
+        local part3_end
+        part3_end="$(prompt_var "New end for partition 3 (e.g. 100%, 64GiB, 50%)" "100%")"
+        sudo parted -s "$target_dev" resizepart 3 "$part3_end"
         sudo partprobe "$target_dev" 2>/dev/null || true
         command -v udevadm >/dev/null 2>&1 && sudo udevadm settle || sleep 1
 
