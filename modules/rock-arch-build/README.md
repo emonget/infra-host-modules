@@ -43,7 +43,7 @@ This module adopts a software-build style workflow that combines the benefits of
 
 **Why this resolves the trade-offs:**
 * **Zero drift** between `varcache` and generated config files (configs are always regenerated fresh from `varcache` during build).
-* **Full reviewability** both before building (via `build.sh review`) and after building (by inspecting `build/out/config/` alongside the `.img`).
+* **Full reviewability** both before building (via `image-build.sh review`) and after building (by inspecting `build/out/config/` alongside the `.img`).
 * **Simpler templating**: eliminates redundant `build.env.tmpl` and two-stage `.rt` files.
 * **Fast rebuilds**: `build/cache/` preserves downloaded upstream artifacts across clean `build/out/` regenerations.
 
@@ -54,10 +54,9 @@ This module adopts a software-build style workflow that combines the benefits of
 ```text
 modules/rock-arch-build/
 ├── README.md                     # Documentation (stays in repo)
-├── module.conf                   # Sets MODULE_RENDER_ON_INSTALL=0 (configure-only at install time)
 ├── defaults.env                  # Single source of truth for default values (stays in repo)
 ├── scripts/
-│   └── build.sh                  # Image build & flash CLI (runs from repo, reads varcache)
+│   └── image-build.sh            # Image build & flash CLI (runs from repo, reads varcache)
 └── templates/                    # Target image config templates rendered into build/out/config/
     ├── arch.conf.tmpl            # systemd-boot entry (BOOTLOADER_* + RUNTIME_ROOT_UUID)
     ├── loader.conf               # Static systemd-boot loader config (copied as-is)
@@ -82,20 +81,22 @@ Variables in `rock-arch-build` fall into three scopes:
 ## Usage Workflow
 
 ```bash
-# 1. Configure / review varcache (equivalent to ./core/module-install.sh rock-arch-build)
-./modules/rock-arch-build/scripts/build.sh configure
+cd modules/rock-arch-build
+
+# 1. Configure / review varcache (or run ./scripts/image-build.sh configure)
+../../core/module-configure.sh
 
 # 2. Review resolved settings, preview rendered configs, and verify host tools
-./modules/rock-arch-build/scripts/build.sh review
+./scripts/image-build.sh review
 
 # 3. Build the disk image into ~/.local/infra/modules/rock-arch-build/build/out/
-./modules/rock-arch-build/scripts/build.sh build
+./scripts/image-build.sh build
 
 # 4. Write the built image to SD / eMMC / NVMe
-./modules/rock-arch-build/scripts/build.sh write-device /dev/sdX
+./scripts/image-build.sh write-device /dev/sdX
 
 # Optional: flash EDK2 UEFI bootloader directly to SPI flash (on the Rock 5B)
-./modules/rock-arch-build/scripts/build.sh spi-flash
+./scripts/image-build.sh spi-flash
 ```
 
 ---

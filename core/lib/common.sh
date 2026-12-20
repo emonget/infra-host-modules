@@ -220,7 +220,7 @@ infra_load_module_varcache() {
 
     if [[ ! -f "$module_cache" ]]; then
         log_error "Module varcache not found: ${module_cache}"
-        log_info "Run first: ${INFRA_CORE_DIR}/module-install.sh ${module_name}"
+        log_info "Run configure from inside $(infra_module_dir "$module_name"): ../../core/module-configure.sh"
         return 1
     fi
 

@@ -53,11 +53,11 @@ Varcache stores the values previously approved or customized by the user on a gi
 └── <module>.env                     # Module scope + optional per-module overrides of host-wide variables
 ```
 
-Keeping `varcache/` separate from each module's generated local files allows `core/module-install.sh` to wipe and atomically replace generated files on every regeneration without risking user-customized settings.
+Keeping `varcache/` separate from each module's generated local files allows regenerating or rebuilding module outputs cleanly without risking user-customized settings.
 
 ### Resolution, Precedence & Lifecycle
 
-* **Discovery**: `core/module-install.sh` collects all keys declared in `modules/<module>/defaults.env` plus any `${VAR}` placeholders found in `modules/<module>/templates/**/*.tmpl`.
+* **Discovery**: `core/module-configure.sh` (run from inside a module directory) collects all keys declared in `defaults.env` plus any `${VAR}` placeholders found in `templates/**/*.tmpl`.
 * **Precedence**: `core/global.defaults.env` → `modules/<module>/defaults.env` → `varcache/global.env` (host-wide scope, shared by all modules) → `varcache/<module>.env` (module scope + optional per-module overrides of host-wide variables).
 * **First install**: Prompts for each variable showing `[default: <val>]`; pressing Enter approves the default, typing overrides it, and `-` clears it.
 * **Regeneration**: Prompts showing `[cached: <val>]` (and displays the repo default alongside if it differs). Passing `--keep-cached` reuses all cached values silently and only prompts for newly added variables.

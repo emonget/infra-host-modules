@@ -29,7 +29,7 @@ usage() {
 Usage: $(basename "$0") <command> [options]
 
 Commands:
-  configure [opts]       Create or review module varcache (delegates to core/module-install.sh)
+  configure [opts]       Create or review module varcache (runs core/module-configure.sh in module dir)
   review                 Show resolved varcache settings, config preview, and check host tools
   build [--yes]          Build the Rock 5B Arch Linux ARM image into build/out/
   write-device [dev]     Write built image from build/out/ to a block device
@@ -431,7 +431,8 @@ step_chroot_user_and_ssh() {
 # --- Subcommands ---
 
 cmd_configure() {
-    exec "${INFRA_CORE_DIR}/module-install.sh" "$MODULE_NAME" "$@"
+    cd "$MODULE_DIR"
+    exec "${INFRA_CORE_DIR}/module-configure.sh" "$@"
 }
 
 cmd_review() {
